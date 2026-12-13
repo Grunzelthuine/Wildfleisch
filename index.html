@@ -159,7 +159,7 @@ table.pr input,table.pr select{padding:6px 8px}
 <script>
 'use strict';
 /* ================== Daten ================== */
-const APP_VERSION = '1.4.0'; // bei jeder Änderung zusammen mit VERSION in sw.js hochzählen
+const APP_VERSION = '1.4.1'; // bei jeder Änderung zusammen mit VERSION in sw.js hochzählen
 const KEY = 'wildtruhe_v1';
 // Startpreise für Freunde (unterer Bereich, Recherche 11/2026) – in „Mehr“ änderbar
 const DEFAULT_PREISE = {
@@ -1142,6 +1142,43 @@ function labelCanvas(it){
   return c;
 }
 const canvasFile = (c, name) => new Promise(res => c.toBlob(b => res(new File([b], name, {type:'image/png'})), 'image/png'));
+/** Ein PDF mit einer Seite je Etikett, Seitengröße = Etikettengröße (für Print Master) */
+function labelsPdf(items){
+  const [wmm, hmm] = (S.cfg.etikett || '40x30').split('x').map(Number);
+  const pw = (wmm * 72 / 25.4).toFixed(2), ph = (hmm * 72 / 25.4).toFixed(2);
+  const enc = new TextEncoder(), parts = [], offs = [];
+  let len = 0;
+  const push = d => { const b = typeof d === 'string' ? enc.encode(d) : d; parts.push(b); len += b.length; };
+  const obj = (n, body) => { offs[n] = len; push(`${n} 0 obj\n`); body(); push('\nendobj\n'); };
+  push('%PDF-1.4\n%\xE2\xE3\xCF\xD3\n');
+  const n = items.length, first = 3;              // je Etikett 3 Objekte: Seite, Inhalt, Bild
+  const kids = items.map((_, i) => `${first + i*3} 0 R`).join(' ');
+  obj(1, () => push('<< /Type /Catalog /Pages 2 0 R >>'));
+  obj(2, () => push(`<< /Type /Pages /Kids [${kids}] /Count ${n} >>`));
+  items.forEach((it, i) => {
+    const c = labelCanvas(it);
+    const jpg = Uint8Array.from(atob(c.toDataURL('image/jpeg', 0.95).split(',')[1]), ch => ch.charCodeAt(0));
+    const pg = first + i*3, ct = pg + 1, im = pg + 2;
+    const stream = `q ${pw} 0 0 ${ph} 0 0 cm /Im0 Do Q`;
+    obj(pg, () => push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pw} ${ph}] /Resources << /XObject << /Im0 ${im} 0 R >> >> /Contents ${ct} 0 R >>`));
+    obj(ct, () => { push(`<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`); });
+    obj(im, () => { push(`<< /Type /XObject /Subtype /Image /Width ${c.width} /Height ${c.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpg.length} >>\nstream\n`); push(jpg); push('\nendstream'); });
+  });
+  const total = first + n*3, xref = len;
+  let x = `xref\n0 ${total}\n0000000000 65535 f \n`;
+  for (let k = 1; k < total; k++) x += String(offs[k]).padStart(10, '0') + ' 00000 n \n';
+  push(x + `trailer\n<< /Size ${total} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+  const name = n === 1 ? `etikett-${items[0].nr}.pdf` : `etiketten-${items[0].nr}-${items.at(-1).nr}.pdf`;
+  return new File(parts, name, {type:'application/pdf'});
+}
+async function shareFiles(files){
+  if (navigator.canShare && navigator.canShare({files})) {
+    try { await navigator.share({files}); } catch(e) { if (e.name !== 'AbortError') toast('Teilen nicht möglich'); }
+    return;
+  }
+  for (const f of files) { const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = f.name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 800); }
+}
+const sharePdf = items => shareFiles([labelsPdf(items)]);
 async function shareLabels(items){
   const files = await Promise.all(items.map(it => canvasFile(labelCanvas(it), `etikett-${it.nr}.png`)));
   if (navigator.canShare && navigator.canShare({files})) {
@@ -1156,16 +1193,20 @@ function showLabels(items){
   const groesse = ETIKETTEN[S.cfg.etikett] || S.cfg.etikett;
   ov.innerHTML = `<div class="sheet">
     <div class="h"><button class="backbtn" data-close>‹ Zurück</button><b>🏷️ ${items.length === 1 ? 'Etikett' : items.length + ' Etiketten'}</b></div>
-    <div class="hint" style="margin-top:0">Etikett ${esc(groesse)} · „Teilen“ → <b>Print Master</b> wählen (oder „Bild sichern“ und in Print Master über „Bild“ öffnen). Größe änderbar unter „Mehr“.</div>
-    ${items.length > 1 ? `<button class="btn pri full" id="lblall" style="margin-top:12px">Alle ${items.length} teilen</button>` : ''}
-    <div class="lblwrap">${items.map((it, i) => `<div class="lblitem"><img alt="Etikett ${esc(nrTxt(it.nr))}" src="${labelCanvas(it).toDataURL('image/png')}"><button class="btn ${items.length === 1 ? 'pri full' : 'sm'}" data-share="${i}">📤 ${items.length === 1 ? 'Teilen / Drucken' : 'Teilen ' + nrTxt(it.nr)}</button></div>`).join('')}</div>
+    <div class="hint" style="margin-top:0">Etikett ${esc(groesse)} · „Drucken“ teilt ein PDF – im Teilen-Menü <b>Print Master</b> wählen. Klappt das nicht: „Als Bild“ → „Bild sichern“ und in Print Master über „Bild“ öffnen. Größe unter „Mehr“.</div>
+    <div class="row" style="margin-top:12px">
+      <button class="btn pri" id="lblpdf" style="flex:1">🖨️ ${items.length === 1 ? 'Drucken (PDF)' : 'Alle ' + items.length + ' drucken (PDF)'}</button>
+      <button class="btn" id="lblimg">🖼️ Als Bild</button>
+    </div>
+    <div class="lblwrap">${items.map((it, i) => `<div class="lblitem"><img alt="Etikett ${esc(nrTxt(it.nr))}" src="${labelCanvas(it).toDataURL('image/png')}">${items.length > 1 ? `<button class="btn sm" data-share="${i}">🖨️ Nur ${nrTxt(it.nr)}</button>` : ''}</div>`).join('')}</div>
     <button class="btn full" data-close style="margin-top:6px">‹ Zurück</button>
   </div>`;
   document.body.appendChild(ov);
   const close = () => ov.remove();
   ov.onclick = e => { if (e.target === ov || e.target.closest('[data-close]')) close(); };
-  $$('[data-share]', ov).forEach(b => b.onclick = () => shareLabels([items[+b.dataset.share]]));
-  const all = $('#lblall', ov); if (all) all.onclick = () => shareLabels(items);
+  $$('[data-share]', ov).forEach(b => b.onclick = () => sharePdf([items[+b.dataset.share]]));
+  $('#lblpdf', ov).onclick = () => sharePdf(items);
+  $('#lblimg', ov).onclick = () => shareLabels(items);
 }
 function showAdded(items){
   const box = $('#added'); if (!box || !items.length) return;

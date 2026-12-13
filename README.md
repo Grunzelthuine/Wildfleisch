@@ -11,4 +11,4 @@ Web-App (PWA) für den Wildfleisch-Bestand in der Gefriertruhe.
 - Lokaler Modus (seit 1.3.0): „Ohne Konto nur auf diesem Gerät nutzen“ – kein Passwort, kein GitHub, Daten nur im Browser; Hinweis auf Sicherung alle 30 Tage
 - Abgleich zwischen Geräten: pro Paket gewinnt die jüngste Änderung; offline wird lokal gespeichert und später hochgeladen
 
-Version 1.4.0 · Dateien: index.html, manifest.json, sw.js, icon-192.png, icon-512.png
+Version 1.4.1 · Dateien: index.html, manifest.json, sw.js, icon-192.png, icon-512.png
