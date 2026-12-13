@@ -110,6 +110,11 @@ table.pr input,table.pr select{padding:6px 8px}
 .lockbox .btn{margin-top:12px}
 .lockbox .err{color:var(--bad)}
 #sync{margin-left:6px}
+.lblwrap{display:flex;flex-direction:column;gap:14px;align-items:center;margin:8px 0}
+.lblwrap img{width:100%;max-width:340px;border:1px solid var(--line);border-radius:10px;background:#fff;image-rendering:auto}
+.lblitem{width:100%;display:flex;flex-direction:column;align-items:center;gap:6px}
+.added{background:var(--ok-bg);border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin-bottom:12px;display:flex;align-items:center;gap:10px}
+.added span{flex:1}
 .htop{display:flex;align-items:center;gap:8px}
 .htop h1{flex:1}
 .hbtn{width:40px;height:40px;border-radius:50%;border:1px solid var(--line);background:var(--card);color:var(--fg);font-size:1.25rem;line-height:1;display:flex;align-items:center;justify-content:center}
@@ -154,7 +159,7 @@ table.pr input,table.pr select{padding:6px 8px}
 <script>
 'use strict';
 /* ================== Daten ================== */
-const APP_VERSION = '1.3.0'; // bei jeder Änderung zusammen mit VERSION in sw.js hochzählen
+const APP_VERSION = '1.4.0'; // bei jeder Änderung zusammen mit VERSION in sw.js hochzählen
 const KEY = 'wildtruhe_v1';
 // Startpreise für Freunde (unterer Bereich, Recherche 11/2026) – in „Mehr“ änderbar
 const DEFAULT_PREISE = {
@@ -184,7 +189,7 @@ function normalize(d){
   d.seq = d.seq || 0;
   d.items = Array.isArray(d.items) ? d.items : [];
   if (!d.preise) d.preise = clone(DEFAULT_PREISE);
-  d.cfg = Object.assign({monate:6, vorwarnTage:30, runden:0.5}, d.cfg || {});
+  d.cfg = Object.assign({monate:6, vorwarnTage:30, runden:0.5, etikett:'40x30'}, d.cfg || {});
   d.geloescht = Array.isArray(d.geloescht) ? d.geloescht : [];
   d.metaZeit = d.metaZeit || 0;
   return d;
@@ -604,6 +609,7 @@ let lastForm = {art:'Reh', datum: null};
 function viewNeu(){
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   $('#view').innerHTML = `
+  <div id="added"></div>
   <div class="card">
     <h2>🎙️ Per Diktat</h2>
     <div class="row" style="align-items:flex-start">
@@ -623,10 +629,11 @@ function viewNeu(){
   $('#add').onclick = () => {
     const o = read();
     if (unitOf(o.art,o.teil)==='kg' && !o.gramm) return toast('Bitte Gewicht eintragen');
-    const nrs = [];
-    for (let k=0; k<o.pakete; k++) nrs.push(addItem(o).nr);
+    const neu = [];
+    for (let k=0; k<o.pakete; k++) neu.push(addItem(o));
+    const nrs = neu.map(i => i.nr);
     lastForm = {art:o.art, datum:o.datum};
-    save(); toast(nrs.length>1 ? `${nrs.length} Pakete: ${nrTxt(nrs[0])}–${nrTxt(nrs.at(-1))}` : `Paket ${nrTxt(nrs[0])} – auf die Tüte schreiben!`);
+    save(); showAdded(neu);
     $('[data-f="gramm"]').value = ''; $('[data-f="notiz"]').value = ''; $('[data-f="pakete"]').value = 1;
     $('[data-f="gramm"]').dispatchEvent(new Event('input'));
     $('#hsub').textContent = inTruhe().length + ' Pakete in der Truhe';
@@ -663,12 +670,11 @@ function renderPreview(){
   $('#takeall').onclick = () => {
     const ok = PREVIEW.filter(p => p.art && p.teil && !(unitOf(p.art,p.teil)==='kg' && !p.gramm));
     if (!ok.length) return toast('Nichts Vollständiges erkannt – ✎ zum Ergänzen');
-    const nrs = [];
-    ok.forEach(p => { for (let k=0;k<(p.pakete||1);k++) nrs.push(addItem(p).nr); });
+    const neu = [];
+    ok.forEach(p => { for (let k=0;k<(p.pakete||1);k++) neu.push(addItem(p)); });
     PREVIEW = PREVIEW.filter(p => !ok.includes(p));
     $('#dtext').value = '';
-    save(); renderPreview();
-    toast(nrs.length===1 ? `Paket ${nrTxt(nrs[0])} eingelagert` : `${nrs.length} Pakete: ${nrTxt(nrs[0])}–${nrTxt(nrs.at(-1))}`);
+    save(); renderPreview(); showAdded(neu);
     $('#hsub').textContent = inTruhe().length + ' Pakete in der Truhe';
   };
 }
@@ -811,6 +817,7 @@ function openSheet(id){
       <button class="btn" data-st="entsorgt">🗑️ Entsorgt</button></div>`
     : `<div class="actions"><button class="btn pri" id="saveab">Abgang speichern</button><button class="btn" id="back">↩︎ Zurück in die Truhe</button></div>`}
     <div class="sep"></div>
+    <button class="btn full" id="lbl">🏷️ Etikett erstellen</button>
     <div class="actions">
       <button class="btn" id="ics">📅 Kalender-Erinnerung</button>
       <button class="btn bad" id="del">Löschen</button></div>
@@ -845,6 +852,7 @@ function openSheet(id){
     $('#back', ov).onclick = () => { it.status = 'truhe'; delete it.abgang; touch(it); save(); toast('Wieder in der Truhe'); close(); };
   }
   $('#ics', ov).onclick = () => exportICS([it]);
+  $('#lbl', ov).onclick = () => { applyFields(); touch(it); save(); showLabels([it]); };
   $('#del', ov).onclick = () => { if (confirm(`${nrTxt(it.nr)} wirklich löschen? (Für Verkauf lieber „Verkauft“ nutzen.)`)) { S.items = S.items.filter(x => x !== it); S.geloescht.push(it.id); save(); toast('Gelöscht'); close(); } };
 }
 
@@ -924,6 +932,13 @@ function viewMehr(){
     </div>
     <div class="hint">„Gerät abmelden“ löscht Passwort und Daten von diesem Gerät – im Repo bleibt alles verschlüsselt erhalten.</div>
   </div>`) + `
+  <div class="card"><h2>🏷️ Etiketten</h2>
+    <div class="grid2">
+      <div><label>Etikettengröße</label><select id="etg">${Object.entries(ETIKETTEN).map(([k,l]) => `<option value="${k}" ${k===S.cfg.etikett?'selected':''}>${l}</option>`).join('')}</select></div>
+      <div class="chkcell"><button class="btn" id="etTest" style="width:100%">Probe-Etikett</button></div>
+    </div>
+    <div class="hint">Das Etikett wird als Bild erzeugt und über „Teilen“ an Print Master geschickt. In Print Master dieselbe Größe einstellen.</div>
+  </div>
   <div class="card"><h2>⏰ Erinnerung</h2>
     <div class="grid2">
       <div><label>Muss weg nach (Monaten)</label><input id="cm" type="number" min="1" max="24" value="${S.cfg.monate}"></div>
@@ -1026,6 +1041,8 @@ function viewMehr(){
     let n = 0; inTruhe().forEach(i => { if (!i.preisManuell) { i.preis = calcPreis(i.art, i.teil, i.gramm, i.anzahl); touch(i); n++; } });
     save(); toast(n + ' Preise aktualisiert');
   };
+  $('#etg').onchange = e => { S.cfg.etikett = e.target.value; saveMeta(); toast('Etikettengröße: ' + ETIKETTEN[e.target.value]); };
+  $('#etTest').onclick = () => { const t = inTruhe()[0] || {nr: S.seq + 1, art:'Reh', teil:'Keule', gramm:850, anzahl:1, datum: today(), notiz:''}; showLabels([t]); };
   $('#icsall').onclick = () => { const l = inTruhe(); if (!l.length) return toast('Truhe ist leer'); exportICS(l); };
   $('#notif').onclick = async () => { try { await Notification.requestPermission(); } catch(e){} render(); checkNotify(); };
   $('#bak').onclick = doBackup;
@@ -1067,6 +1084,95 @@ function viewMehr(){
     const csv = '﻿' + [head, ...rows].map(r => r.map(c => `"${String(c).replace(/"/g,'""')}"`).join(';')).join('\r\n');
     download(`wildtruhe-${today()}.csv`, csv, 'text/csv');
   };
+}
+
+/* ================== Etiketten (Phomemo M120 & Co. über Print Master) ==================
+ * Erzeugt ein schwarz-weißes PNG in Etikettengröße (8 Punkte/mm ≈ 203 dpi, doppelt aufgelöst),
+ * das über „Teilen“ an Print Master geht oder in die Fotos gespeichert wird. */
+const ETIKETTEN = {'40x30':'40 × 30 mm', '50x30':'50 × 30 mm', '50x40':'50 × 40 mm', '30x20':'30 × 20 mm'};
+function etikettText(it){
+  const g = Number(it.gramm) || 0;
+  const gt = g ? (g >= 1000 ? (g/1000).toLocaleString('de-DE', {maximumFractionDigits:2}) + ' kg' : g + 'g') : '';
+  let menge = gt;
+  if (unitOf(it.art, it.teil) === 'stk') { const n = Number(it.anzahl) || 1; menge = gt || (n + (n === 1 ? ' Stück' : ' Stück')); if (gt && n > 1) menge = n + ' × ' + gt; }
+  const [y, m, d] = (it.datum || today()).split('-');
+  const hack = /hack/i.test(it.teil || '');
+  return { nr: '#' + it.nr, art: it.art || '', teil: it.teil || '', menge, datum: `${d}.${m}.${y.slice(2)}`,
+           info: hack ? 'Vor Verzehr durcherhitzen!' : (it.notiz || ''), warn: hack };
+}
+function labelCanvas(it){
+  const [wmm, hmm] = (S.cfg.etikett || '40x30').split('x').map(Number);
+  const k = 16;                                   // Pixel pro mm (2 × 203 dpi)
+  const W = wmm * k, H = hmm * k;
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const x = c.getContext('2d');
+  x.fillStyle = '#fff'; x.fillRect(0, 0, W, H);
+  x.fillStyle = '#000'; x.strokeStyle = '#000'; x.textBaseline = 'middle';
+  // Rahmen mit runden Ecken
+  const pad = 0.9 * k, r = 4 * k;
+  x.lineWidth = Math.max(3, 0.35 * k);
+  x.beginPath(); x.roundRect(pad, pad, W - 2*pad, H - 2*pad, r); x.stroke();
+  const font = (px, wt) => `${wt || 500} ${px}px "Helvetica Neue", Helvetica, Arial, sans-serif`;
+  const fit = (t, maxW, maxPx, wt) => { let px = maxPx; x.font = font(px, wt); while (px > 10 && x.measureText(t).width > maxW) { px -= 2; x.font = font(px, wt); } return px; };
+  const T = etikettText(it);
+  const inL = pad + 2.6 * k, inR = W - pad - 2.6 * k, innerW = inR - inL;
+  const hasInfo = !!T.info;
+  // Zeilenhöhen relativ zur Etikettenhöhe
+  const yRow1 = H * 0.20, yRow2 = H * (hasInfo ? 0.44 : 0.50), yRow3 = H * 0.635, yRow4 = H * 0.81;
+  // Zeile 1: Nummer links, Wildart rechts
+  const nrPx = fit(T.nr, innerW * 0.38, H * 0.15, 600);
+  x.font = font(nrPx, 600); x.textAlign = 'left'; x.fillText(T.nr, inL, yRow1);
+  const nrW = x.measureText(T.nr).width;
+  const artPx = fit(T.art, innerW - nrW - 1.5 * k, H * 0.20, 500);
+  x.font = font(artPx, 500); x.textAlign = 'right'; x.fillText(T.art, inR, yRow1);
+  // Zeile 2: Teilstück groß, mittig
+  const teilPx = fit(T.teil, innerW, H * (hasInfo ? 0.18 : 0.21), 500);
+  x.font = font(teilPx, 500); x.textAlign = 'center'; x.fillText(T.teil, W / 2, yRow2);
+  // Zeile 3: Notiz bzw. Hinweis Hackfleisch
+  if (hasInfo) { const ip = fit(T.info, innerW, H * 0.085, T.warn ? 700 : 500); x.font = font(ip, T.warn ? 700 : 500); x.fillText(T.info, W / 2, yRow3); }
+  // Zeile 4: Gewicht links, Datum rechts
+  const mPx = fit(T.menge || ' ', innerW * 0.48, H * 0.13, 500);
+  x.font = font(mPx, 500); x.textAlign = 'left'; x.fillText(T.menge, inL, yRow4);
+  const dPx = fit(T.datum, innerW * 0.48, H * 0.12, 500);
+  x.font = font(dPx, 500); x.textAlign = 'right'; x.fillText(T.datum, inR, yRow4);
+  // für den Thermodrucker: harte Schwarz/Weiß-Kanten
+  const img = x.getImageData(0, 0, W, H), dd = img.data;
+  for (let i = 0; i < dd.length; i += 4) { const v = (dd[i] + dd[i+1] + dd[i+2]) / 3 < 150 ? 0 : 255; dd[i] = dd[i+1] = dd[i+2] = v; dd[i+3] = 255; }
+  x.putImageData(img, 0, 0);
+  return c;
+}
+const canvasFile = (c, name) => new Promise(res => c.toBlob(b => res(new File([b], name, {type:'image/png'})), 'image/png'));
+async function shareLabels(items){
+  const files = await Promise.all(items.map(it => canvasFile(labelCanvas(it), `etikett-${it.nr}.png`)));
+  if (navigator.canShare && navigator.canShare({files})) {
+    try { await navigator.share({files}); } catch(e) { if (e.name !== 'AbortError') toast('Teilen nicht möglich'); }
+    return;
+  }
+  for (const f of files) { const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = f.name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 800); }
+}
+function showLabels(items){
+  if (!items.length) return;
+  const ov = document.createElement('div'); ov.className = 'overlay'; ov.style.zIndex = 25;
+  const groesse = ETIKETTEN[S.cfg.etikett] || S.cfg.etikett;
+  ov.innerHTML = `<div class="sheet">
+    <div class="h"><button class="backbtn" data-close>‹ Zurück</button><b>🏷️ ${items.length === 1 ? 'Etikett' : items.length + ' Etiketten'}</b></div>
+    <div class="hint" style="margin-top:0">Etikett ${esc(groesse)} · „Teilen“ → <b>Print Master</b> wählen (oder „Bild sichern“ und in Print Master über „Bild“ öffnen). Größe änderbar unter „Mehr“.</div>
+    ${items.length > 1 ? `<button class="btn pri full" id="lblall" style="margin-top:12px">Alle ${items.length} teilen</button>` : ''}
+    <div class="lblwrap">${items.map((it, i) => `<div class="lblitem"><img alt="Etikett ${esc(nrTxt(it.nr))}" src="${labelCanvas(it).toDataURL('image/png')}"><button class="btn ${items.length === 1 ? 'pri full' : 'sm'}" data-share="${i}">📤 ${items.length === 1 ? 'Teilen / Drucken' : 'Teilen ' + nrTxt(it.nr)}</button></div>`).join('')}</div>
+    <button class="btn full" data-close style="margin-top:6px">‹ Zurück</button>
+  </div>`;
+  document.body.appendChild(ov);
+  const close = () => ov.remove();
+  ov.onclick = e => { if (e.target === ov || e.target.closest('[data-close]')) close(); };
+  $$('[data-share]', ov).forEach(b => b.onclick = () => shareLabels([items[+b.dataset.share]]));
+  const all = $('#lblall', ov); if (all) all.onclick = () => shareLabels(items);
+}
+function showAdded(items){
+  const box = $('#added'); if (!box || !items.length) return;
+  const txt = items.length === 1 ? `✅ ${nrTxt(items[0].nr)} ${esc(items[0].art)} ${esc(items[0].teil)} eingelagert` : `✅ ${items.length} Pakete eingelagert: ${nrTxt(items[0].nr)}–${nrTxt(items.at(-1).nr)}`;
+  box.innerHTML = `<div class="added"><span>${txt}</span><button class="btn sm" id="addedLbl">🏷️ ${items.length === 1 ? 'Etikett' : 'Etiketten'}</button></div>`;
+  $('#addedLbl').onclick = () => showLabels(items.map(i => S.items.find(x => x.id === i.id) || i));
+  window.scrollTo({top:0, behavior:'smooth'});
 }
 
 /* ================== Kalender (.ics) ================== */
