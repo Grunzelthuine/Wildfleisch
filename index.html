@@ -159,7 +159,7 @@ table.pr input,table.pr select{padding:6px 8px}
 <script>
 'use strict';
 /* ================== Daten ================== */
-const APP_VERSION = '1.4.1'; // bei jeder Änderung zusammen mit VERSION in sw.js hochzählen
+const APP_VERSION = '1.5.0'; // bei jeder Änderung zusammen mit VERSION in sw.js hochzählen
 const KEY = 'wildtruhe_v1';
 // Startpreise für Freunde (unterer Bereich, Recherche 11/2026) – in „Mehr“ änderbar
 const DEFAULT_PREISE = {
@@ -189,7 +189,7 @@ function normalize(d){
   d.seq = d.seq || 0;
   d.items = Array.isArray(d.items) ? d.items : [];
   if (!d.preise) d.preise = clone(DEFAULT_PREISE);
-  d.cfg = Object.assign({monate:6, vorwarnTage:30, runden:0.5, etikett:'40x30'}, d.cfg || {});
+  d.cfg = Object.assign({monate:6, vorwarnTage:30, runden:0.5, etikett:'40x30', dichte:10}, d.cfg || {});
   d.geloescht = Array.isArray(d.geloescht) ? d.geloescht : [];
   d.metaZeit = d.metaZeit || 0;
   return d;
@@ -937,7 +937,11 @@ function viewMehr(){
       <div><label>Etikettengröße</label><select id="etg">${Object.entries(ETIKETTEN).map(([k,l]) => `<option value="${k}" ${k===S.cfg.etikett?'selected':''}>${l}</option>`).join('')}</select></div>
       <div class="chkcell"><button class="btn" id="etTest" style="width:100%">Probe-Etikett</button></div>
     </div>
-    <div class="hint">Das Etikett wird als Bild erzeugt und über „Teilen“ an Print Master geschickt. In Print Master dieselbe Größe einstellen.</div>
+    <div class="grid2">
+      <div><label>Druckdichte (Direktdruck)</label><select id="etd">${Array.from({length:15}, (_, i) => i + 1).map(v => `<option value="${v}" ${v == S.cfg.dichte ? 'selected' : ''}>${v}${v === 10 ? ' (Standard)' : ''}</option>`).join('')}</select></div>
+      <div class="chkcell"><span class="hint" style="margin:0">Bluetooth hier: <b>${navigator.bluetooth ? 'verfügbar ✓' : 'nicht verfügbar'}</b></span></div>
+    </div>
+    <div class="hint">Direkt drucken (Phomemo M110/M120) geht in einem Browser mit Bluetooth, auf dem iPhone mit der kostenlosen App <b>Bluefy</b>. Sonst als PDF/Bild teilen und in Print Master drucken.</div>
   </div>
   <div class="card"><h2>⏰ Erinnerung</h2>
     <div class="grid2">
@@ -1041,6 +1045,7 @@ function viewMehr(){
     let n = 0; inTruhe().forEach(i => { if (!i.preisManuell) { i.preis = calcPreis(i.art, i.teil, i.gramm, i.anzahl); touch(i); n++; } });
     save(); toast(n + ' Preise aktualisiert');
   };
+  $('#etd').onchange = e => { S.cfg.dichte = Number(e.target.value); saveMeta(); };
   $('#etg').onchange = e => { S.cfg.etikett = e.target.value; saveMeta(); toast('Etikettengröße: ' + ETIKETTEN[e.target.value]); };
   $('#etTest').onclick = () => { const t = inTruhe()[0] || {nr: S.seq + 1, art:'Reh', teil:'Keule', gramm:850, anzahl:1, datum: today(), notiz:''}; showLabels([t]); };
   $('#icsall').onclick = () => { const l = inTruhe(); if (!l.length) return toast('Truhe ist leer'); exportICS(l); };
@@ -1100,9 +1105,8 @@ function etikettText(it){
   return { nr: '#' + it.nr, art: it.art || '', teil: it.teil || '', menge, datum: `${d}.${m}.${y.slice(2)}`,
            info: hack ? 'Vor Verzehr durcherhitzen!' : (it.notiz || ''), warn: hack };
 }
-function labelCanvas(it){
+function labelCanvas(it, k = 16){                 // k = Pixel pro mm (16 = 2 × 203 dpi, 8 = Druckkopf)
   const [wmm, hmm] = (S.cfg.etikett || '40x30').split('x').map(Number);
-  const k = 16;                                   // Pixel pro mm (2 × 203 dpi)
   const W = wmm * k, H = hmm * k;
   const c = document.createElement('canvas'); c.width = W; c.height = H;
   const x = c.getContext('2d');
@@ -1171,6 +1175,66 @@ function labelsPdf(items){
   const name = n === 1 ? `etikett-${items[0].nr}.pdf` : `etiketten-${items[0].nr}-${items.at(-1).nr}.pdf`;
   return new File(parts, name, {type:'application/pdf'});
 }
+/* ---------- Direktdruck per Bluetooth (Web Bluetooth, z. B. im Browser „Bluefy“ auf dem iPhone) ----------
+ * Phomemo M110/M120: BLE-Service 0xff00, Schreib-Kanal 0xff02, Rasterbild per ESC/POS „GS v 0“. */
+let BT = {dev:null, ch:null};
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+function rasterBytes(it){
+  const c = labelCanvas(it, 8);                   // 8 Punkte/mm = 203 dpi
+  const w = c.width, h = c.height, bpl = Math.ceil(w / 8);
+  const px = c.getContext('2d').getImageData(0, 0, w, h).data;
+  const out = new Uint8Array(bpl * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = (y * w + x) * 4;
+    if (px[i] < 128) out[y * bpl + (x >> 3)] |= 0x80 >> (x & 7);
+  }
+  const dichte = Math.min(15, Math.max(1, Number(S.cfg.dichte) || 10));
+  const head = [0x1b,0x4e,0x0d,0x03, 0x1b,0x4e,0x04,dichte, 0x1f,0x11,0x0a,
+                0x1d,0x76,0x30,0x00, bpl & 0xff, bpl >> 8, h & 0xff, h >> 8];
+  const foot = [0x1f,0xf0,0x05,0x00, 0x1f,0xf0,0x03,0x00];
+  const all = new Uint8Array(head.length + out.length + foot.length);
+  all.set(head, 0); all.set(out, head.length); all.set(foot, head.length + out.length);
+  return all;
+}
+async function btConnect(){
+  if (BT.ch && BT.dev && BT.dev.gatt.connected) return BT.ch;
+  if (!BT.dev) {
+    BT.dev = await navigator.bluetooth.requestDevice({
+      filters: [{services:[0xff00]}, {namePrefix:'M1'}, {namePrefix:'M2'}, {namePrefix:'Q'}],
+      optionalServices: [0xff00]
+    });
+    BT.dev.addEventListener('gattserverdisconnected', () => { BT.ch = null; });
+  }
+  const srv = await BT.dev.gatt.connect();
+  const svc = await srv.getPrimaryService(0xff00);
+  BT.ch = await svc.getCharacteristic(0xff02);
+  return BT.ch;
+}
+async function btPrint(items, btn){
+  if (!navigator.bluetooth) return toast('Direktdruck geht nur in einem Browser mit Bluetooth (z. B. Bluefy)');
+  const label = btn ? btn.textContent : '';
+  try {
+    if (btn) { btn.disabled = true; btn.textContent = '🔗 Verbinde …'; }
+    const ch = await btConnect();
+    const ohneAntwort = ch.properties.writeWithoutResponse && ch.writeValueWithoutResponse;
+    for (let n = 0; n < items.length; n++) {
+      if (btn) btn.textContent = `🖨️ Drucke ${n + 1}/${items.length} …`;
+      const data = rasterBytes(items[n]);
+      for (let i = 0; i < data.length; i += 128) {
+        const chunk = data.slice(i, i + 128);
+        if (ohneAntwort) { await ch.writeValueWithoutResponse(chunk); await sleep(12); }
+        else await ch.writeValue(chunk);
+      }
+      await sleep(600);                           // Drucker Zeit zum Vorschub lassen
+    }
+    toast(items.length === 1 ? 'Etikett gedruckt ✓' : `${items.length} Etiketten gedruckt ✓`);
+  } catch (e) {
+    if (e && e.name === 'NotFoundError') toast('Kein Drucker ausgewählt');
+    else { toast('Drucken fehlgeschlagen: ' + (e && e.message || e)); BT.ch = null; }
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = label; }
+  }
+}
 async function shareFiles(files){
   if (navigator.canShare && navigator.canShare({files})) {
     try { await navigator.share({files}); } catch(e) { if (e.name !== 'AbortError') toast('Teilen nicht möglich'); }
@@ -1193,9 +1257,12 @@ function showLabels(items){
   const groesse = ETIKETTEN[S.cfg.etikett] || S.cfg.etikett;
   ov.innerHTML = `<div class="sheet">
     <div class="h"><button class="backbtn" data-close>‹ Zurück</button><b>🏷️ ${items.length === 1 ? 'Etikett' : items.length + ' Etiketten'}</b></div>
-    <div class="hint" style="margin-top:0">Etikett ${esc(groesse)} · „Drucken“ teilt ein PDF – im Teilen-Menü <b>Print Master</b> wählen. Klappt das nicht: „Als Bild“ → „Bild sichern“ und in Print Master über „Bild“ öffnen. Größe unter „Mehr“.</div>
-    <div class="row" style="margin-top:12px">
-      <button class="btn pri" id="lblpdf" style="flex:1">🖨️ ${items.length === 1 ? 'Drucken (PDF)' : 'Alle ' + items.length + ' drucken (PDF)'}</button>
+    ${navigator.bluetooth
+      ? `<div class="hint" style="margin-top:0">Etikett ${esc(groesse)} · Drucker einschalten und „Direkt drucken“ tippen. Beim ersten Mal den Drucker (z. B. „M120“) in der Liste auswählen.</div>
+         <button class="btn pri full" id="lblbt" style="margin-top:12px">🖨️ ${items.length === 1 ? 'Direkt drucken' : 'Alle ' + items.length + ' direkt drucken'}</button>`
+      : `<div class="hint" style="margin-top:0">Etikett ${esc(groesse)} · Direkt drucken geht nur, wenn die Wildtruhe im Browser <b>Bluefy</b> geöffnet ist (Safari kann kein Bluetooth). Hier: als PDF oder Bild teilen.</div>`}
+    <div class="row" style="margin-top:10px">
+      <button class="btn ${navigator.bluetooth ? '' : 'pri'}" id="lblpdf" style="flex:1">📄 ${items.length === 1 ? 'Als PDF' : 'Alle als PDF'}</button>
       <button class="btn" id="lblimg">🖼️ Als Bild</button>
     </div>
     <div class="lblwrap">${items.map((it, i) => `<div class="lblitem"><img alt="Etikett ${esc(nrTxt(it.nr))}" src="${labelCanvas(it).toDataURL('image/png')}">${items.length > 1 ? `<button class="btn sm" data-share="${i}">🖨️ Nur ${nrTxt(it.nr)}</button>` : ''}</div>`).join('')}</div>
@@ -1204,7 +1271,8 @@ function showLabels(items){
   document.body.appendChild(ov);
   const close = () => ov.remove();
   ov.onclick = e => { if (e.target === ov || e.target.closest('[data-close]')) close(); };
-  $$('[data-share]', ov).forEach(b => b.onclick = () => sharePdf([items[+b.dataset.share]]));
+  $$('[data-share]', ov).forEach(b => b.onclick = () => navigator.bluetooth ? btPrint([items[+b.dataset.share]], b) : sharePdf([items[+b.dataset.share]]));
+  const bt = $('#lblbt', ov); if (bt) bt.onclick = () => btPrint(items, bt);
   $('#lblpdf', ov).onclick = () => sharePdf(items);
   $('#lblimg', ov).onclick = () => shareLabels(items);
 }
